@@ -1,0 +1,97 @@
+function enviarImagensComAnexoXLSX() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const baseSheet = ss.getSheetByName("Base");
+  const fornecedoresSheet = ss.getSheetByName("Principais fornecedores");
+
+  const baseData = baseSheet.getDataRange().getValues();
+  const fornecedoresData = fornecedoresSheet.getDataRange().getValues();
+
+  const corpoEmail = `
+  Olá,<br><br>
+  Tudo bem?<br><br>
+  Estamos fazendo uma <b>revisão de seus produtos</b> e identificamos que alguns estão com o <b>número de imagens abaixo do ideal</b> para apresentação no nosso site <b>Westwing</b>.<br><br>
+  Você poderia, por gentileza, <b>nos encaminhar imagens adicionais dos seguintes produtos em anexo?</b><br><br>
+  Caso tenha imagens com <b>diferentes ângulos, aplicações no ambiente</b> ou <b>detalhes de acabamento</b>, elas serão <b>muito bem-vindas</b> para complementar a experiência do cliente.<br><br>
+  Agradeço desde já pela atenção e <b>fico no aguardo do retorno.</b><br><br><br>
+  Atenciosamente,<br><br>
+  <b>Lucas Ribeiro da Costa</b><br>
+  Assistente de Operações Comerciais
+  `;
+
+  // Mapeia razão social => {email, brand}
+  const mapFornecedores = {};
+  for (let i = 1; i < fornecedoresData.length; i++) {
+    const brand = fornecedoresData[i][0];
+    const razao = fornecedoresData[i][1];
+    const email = fornecedoresData[i][4];
+    if (razao && email && brand) {
+      mapFornecedores[razao] = { email, brand };
+    }
+  }
+
+  // Agrupa os dados da BASE por razão social, considerando apenas linhas com coluna G vazia
+  const mapAnexos = {};
+  const linhasEnviadas = {}; // Salvar índices das linhas a marcar como "Enviado"
+
+  for (let i = 1; i < baseData.length; i++) {
+    const razao = baseData[i][1]; // Coluna B
+    const enviado = baseData[i][6]; // Coluna G (índice 6)
+
+    if (!razao || enviado) continue; // Ignora se não tem razão ou já foi enviado
+
+    const linha = baseData[i].slice(1, 6); // Colunas B até F
+    if (!mapAnexos[razao]) {
+      mapAnexos[razao] = [];
+      linhasEnviadas[razao] = [];
+    }
+
+    mapAnexos[razao].push(linha);
+    linhasEnviadas[razao].push(i + 1); // Salva índice da linha (1-based) para marcar depois
+  }
+
+  for (let razao in mapAnexos) {
+    const fornecedor = mapFornecedores[razao];
+    if (!fornecedor) continue;
+
+    const { email, brand } = fornecedor;
+    const produtos = mapAnexos[razao];
+
+    // Cria nova planilha temporária
+    const tempSpreadsheet = SpreadsheetApp.create(`Produtos - ${brand}`);
+    const tempSheet = tempSpreadsheet.getActiveSheet();
+
+    // Adiciona cabeçalho e dados
+    const headers = ["Produto", "Descrição", "Código", "Categoria", "Imagem Atual"];
+    tempSheet.appendRow(headers);
+    produtos.forEach(linha => tempSheet.appendRow(linha));
+
+    // Exporta como XLSX usando a Drive API
+    const tempFileId = tempSpreadsheet.getId();
+    const url = `https://docs.google.com/feeds/download/spreadsheets/Export?key=${tempFileId}&exportFormat=xlsx`;
+    const token = ScriptApp.getOAuthToken();
+    const response = UrlFetchApp.fetch(url, {
+      headers: {
+        Authorization: `Bearer ${token}`
+      }
+    });
+
+    const xlsxBlob = response.getBlob().setName(`Produtos - ${brand}.xlsx`);
+
+    // Envia o e-mail
+    const assunto = `Westwing & ${brand} | Imagens adicionais`;
+    GmailApp.sendEmail(email, assunto, "", {
+      htmlBody: corpoEmail,
+      attachments: [xlsxBlob]
+    });
+
+    // Marca como "Enviado" nas linhas da BASE
+    const linhas = linhasEnviadas[razao];
+    const valores = linhas.map(() => ["Enviado"]);
+    baseSheet.getRange(linhas[0], 7, linhas.length, 1).setValues(valores);
+
+    // Remove a planilha temporária
+    DriveApp.getFileById(tempFileId).setTrashed(true);
+  }
+
+  SpreadsheetApp.getUi().alert("E-mails com planilha .xlsx enviados e marcados como 'Enviado'!");
+}
